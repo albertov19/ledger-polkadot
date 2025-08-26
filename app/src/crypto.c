@@ -153,9 +153,25 @@ zxerr_t crypto_sign_secp256k1(
         return zxerr_invalid_crypto_settings;
     }
 
-    // Hash the message
+    const uint8_t *toSign = message;
+    uint8_t blake2bDigest[BLAKE2B_DIGEST_SIZE] = {0};
     uint8_t messageDigest[CX_KECCAK_256_SIZE] = {0};
-    CHECK_CX_OK(cx_keccak_256_hash(message, messageLen, messageDigest));
+    uint16_t finalMessageLen = messageLen;
+    
+    zxerr_t error = zxerr_unknown;
+
+    if (messageLen > MAX_ECDSA_SIGN_SIZE) {
+        // Hash it with Blake2b first to reduce size, then apply Keccak
+        // This threshold accounts for APDU buffer limitations in ECDSA signing
+        cx_blake2b_t ctx;
+        CATCH_CXERROR(cx_blake2b_init_no_throw(&ctx, 256));
+        CATCH_CXERROR(cx_hash_no_throw(&ctx.header, CX_LAST, message, messageLen, blake2bDigest, BLAKE2B_DIGEST_SIZE));
+        toSign = blake2bDigest;
+        finalMessageLen = BLAKE2B_DIGEST_SIZE;
+    }
+    
+    // Hash the message (either original or Blake2b pre-hashed) with Keccak
+    CHECK_CX_OK(cx_keccak_256_hash(toSign, finalMessageLen, messageDigest));
 
     cx_ecfp_private_key_t cx_privateKey;
     uint8_t privateKeyData[SECP256K1_PK_LEN_UNCOMPRESSED - 1] = {0};
@@ -164,7 +180,6 @@ zxerr_t crypto_sign_secp256k1(
     *sigSize = 0;
 
     signature_t *const signature = (signature_t *)output;
-    zxerr_t error = zxerr_unknown;
 
     CATCH_CXERROR(os_derive_bip32_with_seed_no_throw(HDW_NORMAL, CX_CURVE_SECP256K1, hdPath, HDPATH_LEN_DEFAULT,
                                                      privateKeyData, NULL, NULL, 0));
